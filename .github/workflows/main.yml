@@ -11,16 +11,29 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Show repo files
-        run: ls -la
+      - name: Unzip project
+        run: |
+          mkdir -p ../vision_build
+          if [ -f settings.gradle.kts ]; then
+            cp -r . ../vision_build/
+          else
+            ZIP=$(find . -maxdepth 3 -name '*.zip' | head -n1)
+            if [ -z "$ZIP" ]; then echo "ERROR: repo me koi .zip file nahi mili"; exit 1; fi
+            unzip -q "$ZIP" -d ../vision_build
+          fi
+          SETTINGS=$(find ../vision_build -name settings.gradle.kts | head -n1)
+          if [ -z "$SETTINGS" ]; then echo "ERROR: settings.gradle.kts nahi mila"; exit 1; fi
+          PROJECT_DIR=$(cd "$(dirname "$SETTINGS")" && pwd)
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Set app name to Vision
         run: |
+          cd "$PROJECT_DIR"
           sed -i 's/android:label="[^"]*"/android:label="Vision"/' app/src/main/AndroidManifest.xml
           sed -i 's/rootProject.name = ".*"/rootProject.name = "Vision"/' settings.gradle.kts
 
@@ -43,11 +56,37 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build debug APK
-        run: gradle assembleDebug --stacktrace --no-daemon
+      - name: Build debug APK (auto retry)
+        run: |
+          cd "$PROJECT_DIR"
+          for i in 1 2; do
+            echo "=== Build attempt $i ==="
+            if gradle assembleDebug --stacktrace --no-daemon 2>&1 | tee "$GITHUB_WORKSPACE/build.log"; then
+              if [ -f app/build/outputs/apk/debug/app-debug.apk ]; then exit 0; fi
+            fi
+            sleep 10
+          done
+          exit 1
+
+      - name: Show errors in summary
+        if: failure()
+        run: |
+          {
+            echo "## Build errors"
+            echo '```'
+            grep -nE "^e: |error:|FAILED|What went wrong|Caused by|Execution failed" build.log | head -60
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk Vision.apk
+        run: cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" "$GITHUB_WORKSPACE/Vision.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
